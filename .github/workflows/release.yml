@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (empty = v<package.json version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify and build release
+        run: npm run verify:release
+
+      - name: Ensure no DEV_ONLY markers in release output
+        run: |
+          if grep -rnE 'DEV_ONLY_START|DEV_ONLY_END' dist/AVCModMenu/Scripts; then
+            echo "Found DEV_ONLY markers in release build!"
+            exit 1
+          fi
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag: ${TAG}"
+
+      - name: Package ModOnly ZIP and SHA256
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_NAME="AVCModMenu-${TAG}-ModOnly.zip"
+          (cd dist && zip -r "${ZIP_NAME}" AVCModMenu)
+          (cd dist && sha256sum "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
+          ls -lh "dist/${ZIP_NAME}" "dist/${ZIP_NAME}.sha256"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_PATH="dist/AVCModMenu-${TAG}-ModOnly.zip"
+          SHA_PATH="dist/AVCModMenu-${TAG}-ModOnly.zip.sha256"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP_PATH}" "${SHA_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP_PATH}" "${SHA_PATH}" \
+              --title "AVC Mod Menu ${TAG}" \
+              --generate-notes
+          fi
